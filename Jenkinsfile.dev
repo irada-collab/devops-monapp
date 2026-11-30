@@ -1,0 +1,161 @@
+// ============================================================
+// Jenkinsfile.dev : push sur la branche dev
+// Build PARALLELE de 3 images (Node 18, 20, 22) puis run + smoke sur les 3
+// ============================================================
+pipeline {
+    agent any
+
+    options {
+        skipDefaultCheckout(true)
+        disableConcurrentBuilds()
+        timestamps()
+        timeout(time: 20, unit: 'MINUTES')
+        buildDiscarder(logRotator(numToKeepStr: '10'))
+    }
+
+    environment {
+        NET = 'ci-net'
+    }
+
+    stages {
+
+        stage('Checkout') {
+            steps {
+                echo '========== STAGE 1/7 : CHECKOUT =========='
+                sh 'rm -rf artifacts && mkdir -p artifacts'
+                checkout scm
+                sh 'git log -1 --pretty=format:"%h - %s (%an)"'
+            }
+        }
+
+        stage('Setup') {
+            steps {
+                echo '========== STAGE 2/7 : SETUP =========='
+                sh '''
+                    mkdir -p artifacts
+                    docker version --format 'Docker serveur : {{.Server.Version}}'
+                    chmod +x scripts/smoke.sh
+                    docker network inspect $NET >/dev/null 2>&1 || docker network create $NET
+                '''
+            }
+        }
+
+        stage('Build') {
+            parallel {
+                stage('Node 18') {
+                    steps {
+                        echo '========== STAGE 3/7 : BUILD (Node 18 / 20 / 22 en parallele) =========='
+                        sh '''#!/bin/bash
+set -eo pipefail
+docker build --build-arg NODE_VERSION=18 -t monapp:dev-node18 . 2>&1 | tee artifacts/build-node18.log
+'''
+                    }
+                }
+                stage('Node 20') {
+                    steps {
+                        sh '''#!/bin/bash
+set -eo pipefail
+docker build --build-arg NODE_VERSION=20 -t monapp:dev-node20 . 2>&1 | tee artifacts/build-node20.log
+'''
+                    }
+                }
+                stage('Node 22') {
+                    steps {
+                        sh '''#!/bin/bash
+set -eo pipefail
+docker build --build-arg NODE_VERSION=22 -t monapp:dev-node22 . 2>&1 | tee artifacts/build-node22.log
+'''
+                    }
+                }
+            }
+        }
+
+        stage('Run (Docker)') {
+            steps {
+                echo '========== STAGE 4/7 : RUN (DOCKER) =========='
+                sh '''
+                    for v in 18 20 22; do
+                        docker rm -f app-$v 2>/dev/null || true
+                        docker run -d --name app-$v --network $NET monapp:dev-node$v
+                    done
+                    docker ps --filter name=app-
+                '''
+            }
+        }
+
+        stage('Smoke Test') {
+            steps {
+                echo '========== STAGE 5/7 : SMOKE TEST =========='
+                sh '''
+                    FAIL=0
+                    rm -f artifacts/smoke-all.txt
+                    for v in 18 20 22; do
+                        echo "--- Node $v ---" >> artifacts/smoke-all.txt
+                        bash scripts/smoke.sh app-$v || FAIL=1
+                        cat artifacts/smoke-result.txt >> artifacts/smoke-all.txt
+                    done
+                    mv artifacts/smoke-all.txt artifacts/smoke-result.txt
+                    exit $FAIL
+                '''
+            }
+        }
+
+        stage('Archive Artifacts') {
+            steps {
+                echo '========== STAGE 6/7 : ARCHIVE ARTIFACTS =========='
+                sh '''
+                    cat artifacts/build-node*.log > artifacts/build.log
+                    {
+                        echo "=== PIPELINE REPORT (DEV) ==="
+                        echo "Job      : $JOB_NAME"
+                        echo "Build    : #$BUILD_NUMBER"
+                        echo "Branche  : $BRANCH_NAME"
+                        echo "Commit   : $(git rev-parse --short HEAD)"
+                        echo "Date     : $(date)"
+                        echo "Stages   : Checkout, Setup, Build (18/20/22), Run, Smoke -> OK"
+                    } > artifacts/pipeline-report.txt
+                    cat artifacts/pipeline-report.txt
+                '''
+                archiveArtifacts artifacts: 'artifacts/**', fingerprint: true
+            }
+        }
+
+        stage('Cleanup') {
+            steps {
+                echo '========== STAGE 7/7 : CLEANUP =========='
+                sh '''
+                    for v in 18 20 22; do
+                        docker rm -f app-$v 2>/dev/null || true
+                        docker rmi -f monapp:dev-node$v 2>/dev/null || true
+                    done
+                '''
+            }
+        }
+    }
+
+    post {
+        always {
+            withEnv(["RESULT=${currentBuild.currentResult}"]) {
+                sh '''
+                    mkdir -p artifacts
+                    if [ ! -f artifacts/pipeline-report.txt ]; then
+                        {
+                            echo "=== PIPELINE REPORT (DEV) ==="
+                            echo "Job      : $JOB_NAME"
+                            echo "Build    : #$BUILD_NUMBER"
+                            echo "Branche  : $BRANCH_NAME"
+                            echo "Commit   : $(git rev-parse --short HEAD 2>/dev/null || echo inconnu)"
+                            echo "Date     : $(date)"
+                            echo "Stages   : un stage a echoue (voir Stage View)"
+                        } > artifacts/pipeline-report.txt
+                    fi
+                    echo "Resultat final : $RESULT" >> artifacts/pipeline-report.txt
+                    for v in 18 20 22; do docker rm -f app-$v 2>/dev/null || true; done
+                '''
+            }
+            archiveArtifacts artifacts: 'artifacts/**', allowEmptyArchive: true
+        }
+        success { echo 'BUILD PASSED' }
+        failure { echo 'BUILD FAILED - voir les logs du stage en rouge' }
+    }
+}
