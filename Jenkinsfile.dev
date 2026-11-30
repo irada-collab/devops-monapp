@@ -91,6 +91,7 @@ docker build --build-arg NODE_VERSION=22 -t monapp:dev-node22 . 2>&1 | tee artif
                     rm -f artifacts/smoke-all.txt
                     for v in 18 20 22; do
                         echo "--- Node $v ---" >> artifacts/smoke-all.txt
+                        rm -f artifacts/smoke-result.txt
                         bash scripts/smoke.sh app-$v || FAIL=1
                         cat artifacts/smoke-result.txt >> artifacts/smoke-all.txt
                     done
