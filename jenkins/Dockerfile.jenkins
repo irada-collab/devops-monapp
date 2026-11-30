@@ -1,0 +1,9 @@
+# Image Jenkins + client Docker + curl
+# Jenkins pilotera le Docker de la machine via le socket /var/run/docker.sock
+FROM jenkins/jenkins:lts
+USER root
+RUN apt-get update && \
+    apt-get install -y docker.io curl && \
+    rm -rf /var/lib/apt/lists/*
+# On reste root pour pouvoir utiliser /var/run/docker.sock (lance aussi avec -u root)
+USER root
