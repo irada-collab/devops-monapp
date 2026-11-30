@@ -8,7 +8,7 @@ app.get('/', (req, res) => {
 });
 
 app.get('/health', (req, res) => {
-  res.json({ status: 'ko' });
+  res.json({ status: 'ok' });
 });
 
 app.listen(PORT, () => {
